@@ -1,0 +1,10 @@
+{
+  "command": "record_comparison",
+  "expected_generation": 1,
+  "payload": {
+    "first": "WP-11",
+    "second": "WP-10",
+    "worksheet": "COMPARE-23",
+    "verdict": "distinct"
+  }
+}
