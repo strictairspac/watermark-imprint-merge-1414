@@ -116,7 +116,24 @@
         "tests/test_domain.py::WorkflowTests.test_pending_reference_remains_nonmatch",
         "tests/test_domain.py::WorkflowTests.test_malformed_catalog_code",
         "tests/test_domain.py::WorkflowTests.test_forbid_reusing_source_image",
-        "tests/test_domain.py::WorkflowTests.test_correct_spacing_requires_prior_measurement"
+        "tests/test_domain.py::WorkflowTests.test_correct_spacing_requires_prior_measurement",
+        "tests/test_domain.py::WorkflowTests.test_one_paper_number_per_usable_negative",
+        "tests/test_domain.py::WorkflowTests.test_pending_card_never_borrows_old_card_signature"
+      ]
+    },
+    {
+      "name": "交班统计与换版回执",
+      "paths": [
+        "app/observability.py",
+        "app/feedback.py",
+        "app/releases.py",
+        "app/search.py"
+      ],
+      "tests": [
+        "tests/test_feedback.py::FeedbackAndRetryTests.test_handover_counts_negatives_not_paper_numbers",
+        "tests/test_feedback.py::FeedbackAndRetryTests.test_two_retrievals_from_one_negative_count_once",
+        "tests/test_releases.py::ReleaseTests.test_shadowed_card_keeps_old_receipt_and_new_card_cannot_sign_for_it",
+        "tests/test_feedback.py::FeedbackAndRetryTests.test_feedback_attribution_survives_new_release"
       ]
     }
   ],
@@ -156,6 +173,22 @@
     {
       "risk": "游标翻页期间的新变化打乱当前批次复核",
       "test": "tests/test_deltas.py::DeltaTests.test_page_bounds_do_not_move_with_new_writes"
+    },
+    {
+      "risk": "同一底片的多份馆藏卡让一张调阅单开出多个纸号",
+      "test": "tests/test_domain.py::WorkflowTests.test_one_paper_number_per_usable_negative"
+    },
+    {
+      "risk": "待核纸号借用另一张卡的签单冒充已勘验",
+      "test": "tests/test_domain.py::WorkflowTests.test_pending_card_never_borrows_old_card_signature"
+    },
+    {
+      "risk": "交班按纸号计点，同一底片被重复计数",
+      "test": "tests/test_feedback.py::FeedbackAndRetryTests.test_two_retrievals_from_one_negative_count_once"
+    },
+    {
+      "risk": "换版后的新纸号替旧调阅单签收，晚到回执丢失原版归属",
+      "test": "tests/test_releases.py::ReleaseTests.test_shadowed_card_keeps_old_receipt_and_new_card_cannot_sign_for_it"
     }
   ]
 }

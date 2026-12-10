@@ -45,16 +45,47 @@ def _rate(numerator, denominator):
     return round(numerator / denominator, 6) if denominator else None
 
 
+def _negative_of(record):
+    """A catalog card belongs to a negative (its source image); return that unit."""
+    if isinstance(record, dict) and record.get("kind") == "imprint":
+        source = record.get("source")
+        if isinstance(source, str) and source:
+            return source
+    identifier = record.get("id") if isinstance(record, dict) else None
+    return identifier
+
+
+def _reviewed_negatives(db, generation, exposed):
+    """Count distinct negatives actually put on the light table for this release.
+
+    Two cards from one negative count once even when a retrieval list shows a
+    different paper number for each. Cards without a negative stay their own unit.
+    """
+    by_id = {}
+    for _, _, record in releases.materialized(db, generation):
+        if isinstance(record, dict):
+            identifier = record.get("id")
+            if isinstance(identifier, str):
+                by_id[identifier] = record
+    units = set()
+    for item in exposed:
+        record = by_id.get(item)
+        unit = _negative_of(record) if record is not None else item
+        units.add(unit if unit is not None else item)
+    return len(units)
+
+
 def _summarize(db, release):
     generation = release["generation"]
     exposure_items = _observed_items(db, generation)
     counts, responders = _response_counts(db, generation, exposure_items)
     impressions = len(exposure_items)
     nonempty = sum(bool(exposed) for exposed in exposure_items.values())
-    distinct = len({item for items in exposure_items.values() for item in items})
+    exposed = {item for items in exposure_items.values() for item in items}
     return {"generation": generation, "impressions": impressions, "events": dict(counts),
             "exposures": sum(map(len, exposure_items.values())), "nonempty_impressions": nonempty,
-            "distinct_exposed_items": distinct,
+            "distinct_exposed_items": _reviewed_negatives(db, generation, exposed),
+            "distinct_exposed_cards": len(exposed),
             "event_impression_rates": {event: _rate(len(responders[event]), nonempty)
                                        for event in sorted(feedback.EVENTS)},
             "empty_result_rate": _rate(impressions - nonempty, impressions)}

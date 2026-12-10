@@ -1,8 +1,64 @@
+import hashlib
+from collections import OrderedDict
+from threading import Lock
+
 from app.errors import Conflict, Missing
 from app.inventory import change_number, rows_at_head, snapshot_digest
 from app.jsoncodec import dump, integer, load
 from app.policies import get
 from app.postings import build
+
+# A published snapshot is immutable, so verified rows can be reused across requests.
+# Each reuse still fingerprints the stored rows and falls back to the full checksum
+# verification whenever the stored bytes changed.
+_CACHE = OrderedDict()
+_CACHE_LOCK = Lock()
+_CACHE_SIZE = 16
+
+
+def _database_path(db):
+    row = db.execute("PRAGMA database_list").fetchone()
+    return row[2] if row else ""
+
+
+def _stored_fingerprint(db, generation):
+    """Cheap digest over stored row bytes, detects any storage divergence."""
+    digest = hashlib.sha256()
+    for row in db.execute(
+            "SELECT document_id,sequence,body FROM release_documents "
+            "WHERE generation=? ORDER BY document_id", (generation,)):
+        digest.update(row[0].encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(row[1]).encode("ascii"))
+        digest.update(b"\0")
+        digest.update(row[2].encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def _cached_rows(db, release):
+    path = _database_path(db)
+    if not path:
+        return None
+    cache_key = (path, release["generation"], release["checksum"])
+    with _CACHE_LOCK:
+        entry = _CACHE.get(cache_key)
+    if entry is None:
+        return None
+    if _stored_fingerprint(db, release["generation"]) != entry[0]:
+        return None
+    with _CACHE_LOCK:
+        _CACHE.move_to_end(cache_key)
+    return entry[1]
+
+
+def _remember(path, release, fingerprint, rows):
+    cache_key = (path, release["generation"], release["checksum"])
+    with _CACHE_LOCK:
+        _CACHE[cache_key] = (fingerprint, rows)
+        _CACHE.move_to_end(cache_key)
+        while len(_CACHE) > _CACHE_SIZE:
+            _CACHE.popitem(last=False)
 
 
 def active(db):
@@ -37,9 +93,16 @@ def materialized(db, generation):
 
 
 def checked_snapshot(db, release):
-    rows = materialized(db, release["generation"])
+    generation = release["generation"]
+    cached = _cached_rows(db, release)
+    if cached is not None:
+        return cached
+    rows = materialized(db, generation)
     if snapshot_digest(rows) != release["checksum"]:
         raise Conflict("Published snapshot does not match its checksum")
+    path = _database_path(db)
+    if path:
+        _remember(path, release, _stored_fingerprint(db, generation), rows)
     return rows
 
 

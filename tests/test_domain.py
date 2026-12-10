@@ -65,3 +65,32 @@ class WorkflowTests(TestCase):
         payload = {'sheet': 'WP-10', 'previous': 30}
         with self.assertRaisesRegex(ValueError, '已改变'):
             apply('correct_spacing', payload, RECORDS, POLICY, CONTEXT)
+
+    def test_one_paper_number_per_usable_negative(self):
+        # One negative produced five cards; the retrieval list must show only one.
+        records = list(RECORDS) + [
+            {'id': f'WP-BOE{k}', 'kind': 'imprint', 'relief': 'wire', 'marks': 'NAV',
+             'spacing_mm': 28 + k, 'motifs': ['tower', 'dot'], 'source': 'FILM-BOE'}
+            for k in range(5)]
+        result = self.result({'sheet': 'WP-10'}, records)
+        boe = [item for item in result['items'] if item['id'].startswith('WP-BOE')]
+        self.assertEqual(len(boe), 1)
+        self.assertEqual(boe[0]['id'], 'WP-BOE0')
+
+    def test_pending_card_never_borrows_old_card_signature(self):
+        # The old card on the same negative has a same-verdict sheet and is 3 mm off;
+        # the new card matches exactly but was never signed.
+        records = list(RECORDS) + [
+            {'id': 'WP-OLD', 'kind': 'imprint', 'relief': 'felt', 'marks': 'VAN',
+             'spacing_mm': 31, 'motifs': ['tower', 'dot'], 'source': 'FILM-OLD'},
+            {'id': 'WP-NEW', 'kind': 'imprint', 'relief': 'felt', 'marks': 'VAN',
+             'spacing_mm': 28, 'motifs': ['tower', 'dot'], 'source': 'FILM-OLD'},
+            {'id': 'SIGN-OLD', 'kind': 'decision', 'left': 'WP-10', 'right': 'WP-OLD',
+             'verdict': 'same'}]
+        result = self.result({'sheet': 'WP-10'}, records)
+        items = [item for item in result['items'] if item['id'] in ('WP-OLD', 'WP-NEW')]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['id'], 'WP-NEW')
+        self.assertEqual(items[0]['spacing_delta_mm'], 0)
+        self.assertEqual(items[0]['decision'], 'review')
+        self.assertIsNone(items[0]['evidence_id'])

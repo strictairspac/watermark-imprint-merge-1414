@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
+from app import feedback, inventory, releases
 from app.domain.contracts import POLICY
 from app.errors import BusinessError, Conflict, Forbidden
 from tests.support import CatalogCase, EDITOR, PUBLISHER, VIEWER, nonempty_example
@@ -43,6 +44,55 @@ class FeedbackAndRetryTests(CatalogCase):
         self.assertEqual(measured["events"], {})
         self.assertEqual(measured["previous"]["events"], {"selected": 1})
         self.assertEqual(measured["delta"]["events"]["selected"], -1)
+
+    def _publish_with(self, generation):
+        with self.catalog.store.transaction(write=True) as db:
+            releases.publish(db, 1, generation, "test")
+        return self.catalog.status()["generation"]
+
+    def test_handover_counts_negatives_not_paper_numbers(self):
+        generation = self.seed()
+        extra = [{'id': 'WP-B1', 'kind': 'imprint', 'relief': 'wire', 'marks': 'NAV',
+                  'spacing_mm': 29, 'motifs': ['tower', 'dot'], 'source': 'LIGHT-BOOK'},
+                 {'id': 'WP-B2', 'kind': 'imprint', 'relief': 'wire', 'marks': 'NAV',
+                  'spacing_mm': 30, 'motifs': ['tower', 'dot'], 'source': 'LIGHT-BOOK'},
+                 {'id': 'WP-B3', 'kind': 'imprint', 'relief': 'wire', 'marks': 'NAV',
+                  'spacing_mm': 28, 'motifs': ['tower', 'dot'], 'source': 'LIGHT-BOOK'}]
+        with self.catalog.store.transaction(write=True) as db:
+            inventory.ingest(db, [{'id': row['id'], 'sequence': 1, 'record': row} for row in extra])
+        second = self._publish_with(generation)
+        exposed = self.catalog.search(VIEWER, {'sheet': 'WP-10'}, observe=True)
+        ids = [item['id'] for item in exposed['items']]
+        # Two catalog cards from LIGHT-BOOK appear once in the list, plus WP-11 and WP-12.
+        self.assertEqual(len(ids), 3)
+        self.assertIn('WP-B3', ids)
+        offered = [exposed['impression_id']] * len(ids)
+        for impression, item in zip(offered, ids):
+            self.catalog.add_feedback(VIEWER, {'impression_id': impression, 'item_id': item, 'event': 'selected'})
+        measured = self.catalog.measurements(PUBLISHER, second)
+        self.assertEqual(measured['distinct_exposed_cards'], 3)
+        self.assertEqual(measured['distinct_exposed_items'], 3)
+        self.assertEqual(measured['events'], {'selected': 3})
+
+    def test_two_retrievals_from_one_negative_count_once(self):
+        generation = self.seed()
+        extra = [{'id': 'WP-B1', 'kind': 'imprint', 'relief': 'wire', 'marks': 'NAV',
+                  'spacing_mm': 29, 'motifs': ['tower', 'dot'], 'source': 'LIGHT-BOOK'},
+                 {'id': 'WP-B2', 'kind': 'imprint', 'relief': 'wire', 'marks': 'NAV',
+                  'spacing_mm': 28, 'motifs': ['tower', 'dot'], 'source': 'LIGHT-BOOK'}]
+        with self.catalog.store.transaction(write=True) as db:
+            inventory.ingest(db, [{'id': row['id'], 'sequence': 1, 'record': row} for row in extra])
+        latest = self._publish_with(generation)
+        # Two retrieval lists, each naming a different paper number of the same negative.
+        with self.catalog.store.transaction(write=True) as db:
+            first = feedback.expose(db, VIEWER.name, latest, {'items': [{'id': 'WP-B1'}]})
+            second = feedback.expose(db, VIEWER.name, latest, {'items': [{'id': 'WP-B2'}]})
+        self.catalog.add_feedback(VIEWER, {'impression_id': first, 'item_id': 'WP-B1', 'event': 'selected'})
+        self.catalog.add_feedback(VIEWER, {'impression_id': second, 'item_id': 'WP-B2', 'event': 'selected'})
+        measured = self.catalog.measurements(PUBLISHER, latest)
+        self.assertEqual(measured['distinct_exposed_cards'], 2)
+        self.assertEqual(measured['distinct_exposed_items'], 1)
+        self.assertEqual(measured['events'], {'selected': 2})
 
     def test_retry_key_cannot_be_used_for_different_content(self):
         self.edit("stage", {"policy": TEST_POLICY}, "reused")

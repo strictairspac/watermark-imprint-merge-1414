@@ -1,6 +1,7 @@
 from app import releases
+from app.access import Actor
 from app.domain.contracts import RECORDS
-from app.errors import Conflict
+from app.errors import BusinessError, Conflict
 from app.inventory import ingest
 from app.policies import stage
 from app.postings import lookup
@@ -46,10 +47,40 @@ class ReleaseTests(CatalogCase):
 
     def test_publication_checksum_detects_storage_divergence(self):
         generation = self.seed()
+        self.snapshot(generation)  # populate any reuse cache before divergence
         with self.catalog.store.transaction(write=True) as db:
             db.execute("UPDATE release_documents SET sequence=sequence+1 WHERE generation=?", (generation,))
         with self.assertRaisesRegex(Conflict, "checksum"):
             self.snapshot(generation)
+
+    def test_shadowed_card_keeps_old_receipt_and_new_card_cannot_sign_for_it(self):
+        generation = self.seed()
+        viewer = Actor("demo-viewer", "viewer")
+        old_list = self.catalog.search(viewer, {"sheet": "WP-10"}, observe=True)
+        self.assertIn("WP-11", [item["id"] for item in old_list["items"]])
+        with self.catalog.store.transaction(write=True) as db:
+            ingest(db, [{"id": "WP-11", "sequence": 2, "withdrawn": True},
+                        {"id": "WP-17", "sequence": 1,
+                         "record": {"id": "WP-17", "kind": "imprint", "relief": "felt", "marks": "VAN",
+                                    "spacing_mm": 28, "motifs": ["tower", "dot"], "source": "LIGHT-11"}}])
+            second = releases.publish(db, 1, generation, "test")
+        new_list = self.catalog.search(viewer, {"sheet": "WP-10"}, observe=True)
+        self.assertIn("WP-17", [item["id"] for item in new_list["items"]])
+        # The late receipt for the old list lands on the original generation.
+        self.assertEqual(self.catalog.add_feedback(viewer, {
+            "impression_id": old_list["impression_id"], "item_id": "WP-11", "event": "selected"})["generation"],
+            generation)
+        # The replacement paper number cannot sign for the old list.
+        with self.assertRaisesRegex(BusinessError, "absent"):
+            self.catalog.add_feedback(viewer, {
+                "impression_id": old_list["impression_id"], "item_id": "WP-17", "event": "selected"})
+        # A replayed receipt counts once.
+        self.catalog.add_feedback(viewer, {
+            "impression_id": old_list["impression_id"], "item_id": "WP-11", "event": "selected"})
+        old = self.catalog.measurements(Actor("test-publisher", "publisher"), generation)
+        self.assertEqual(old["events"], {"selected": 1})
+        self.assertEqual(self.catalog.measurements(
+            Actor("test-publisher", "publisher"), second["generation"])["events"], {})
 
     def test_republication_indexes_the_mutated_document_only_for_new_release(self):
         ids = ["one", "two"]
